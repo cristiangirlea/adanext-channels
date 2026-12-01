@@ -17,6 +17,7 @@ sh .claude/hooks/push-guard.test.sh
 bash -n .claude/hooks/hidden-chars.sh && bash -n .claude/hooks/hidden-chars.test.sh
 sh .claude/hooks/hidden-chars.test.sh
 sh .claude/hooks/hidden-chars.sh
+bash -n .github/release.sh && bash .github/release.test.sh
 ```
 
 The gofmt step lists the repository's own Go files, so it does not walk worktrees; CI's `gofmt -l .` sees the same files on a clean checkout.

@@ -19,6 +19,21 @@ sign-ups ([issue #7](https://github.com/cristiangirlea/adanext-channels/issues/7
 | `slack/` | Slack DMs, selected app mentions and buttons over Socket Mode. See [Slack setup and recovery](docs/slack.md). |
 | `matrix/` | Matrix direct rooms and optional group rooms. See [Matrix setup and recovery](docs/matrix.md). |
 
+## Install
+
+Each [release](https://github.com/cristiangirlea/adanext-channels/releases) has one archive per
+channel and platform, such as `ada-channel-telegram_<version>_linux_amd64.tar.gz` (a `.zip` on
+Windows). It unpacks to a directory holding the binary and its `channel.json`; keep the two
+together and point Ada's settings at the binary, as
+[Ada's channel guide](https://github.com/cristiangirlea/adanext-ada/blob/main/docs/channels.md)
+shows. Check the download against the release's `SHA256SUMS`. To build from source instead:
+
+```bash
+go install github.com/cristiangirlea/adanext-channels/telegram@latest
+```
+
+That binary is named for its directory (`telegram`); copy the channel's `channel.json` beside it.
+
 Read [AGENTS.md](AGENTS.md) and [Writing a channel](docs/writing-a-channel.md) to add a service.
 
 MIT licensed.

@@ -17,6 +17,7 @@ See [Writing a channel](docs/writing-a-channel.md) for the service interface and
 | `<channel>/` | One channel each (`telegram/`, `discord/`, ...): its `main`, manifest and tests. |
 | `.claude/hooks/` | gofmt, push and hidden-character checks; their tests run in CI. |
 | `.github/workflows/ci.yml` | CI on GitHub's hosted Ubuntu, Windows and macOS runners (public repository). |
+| `.github/workflows/release.yml`, `.github/release.sh` | A `v*` tag publishes each channel's archives (see [Releases](#releases)). |
 
 ## Build and test
 
@@ -31,11 +32,20 @@ test -z "$(gofmt -l .)"
 for f in .claude/hooks/*.sh; do bash -n "$f"; done                # the hooks parse
 sh .claude/hooks/go-rules.test.sh && sh .claude/hooks/push-guard.test.sh
 sh .claude/hooks/hidden-chars.test.sh && sh .claude/hooks/hidden-chars.sh
+bash .github/release.test.sh                                  # release dry run; Linux in CI
 ```
 
 `-race` needs cgo; where it is missing run `go test -count=3 ./...` and leave `-race` to CI.
 Never attach self-hosted runners: a public repository's pull requests must never reach a
 maintainer's machines.
+
+## Releases
+
+The repository is one Go module, so a release is a root `vX.Y.Z` tag; per-channel tags would
+not be module versions. A maintainer tags `main`; `release.yml` then tests the module and
+publishes `ada-channel-<name>_<version>_<os>_<arch>` archives (`.tar.gz`, `.zip` on Windows)
+holding the binary, its `channel.json` and the licence, plus `SHA256SUMS`. Every top-level
+directory with a `channel.json` and a `main.go` is released, except `echo`.
 
 ## Rules of this repository
 
