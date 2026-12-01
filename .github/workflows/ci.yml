@@ -43,6 +43,10 @@ jobs:
           bash -n .claude/hooks/go-rules.sh && bash -n .claude/hooks/go-rules.test.sh
           bash -n .claude/hooks/push-guard.sh && bash -n .claude/hooks/push-guard.test.sh
           bash -n .claude/hooks/hidden-chars.sh && bash -n .claude/hooks/hidden-chars.test.sh
+      - name: release dry run
+        # The release job only runs on a tag, so its build script is exercised here.
+        if: matrix.os == 'ubuntu-latest'
+        run: bash -n .github/release.sh && bash .github/release.test.sh
       - name: the gofmt hook behaves
         run: sh .claude/hooks/go-rules.test.sh
       - name: the push guard behaves

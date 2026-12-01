@@ -1,0 +1,39 @@
+name: release
+
+# A v* tag tests the module, builds every released channel for Linux, macOS and Windows on amd64
+# and arm64, and publishes the archives and SHA256SUMS as a GitHub release. The tests run first,
+# so a tag on a broken commit publishes nothing.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    # Standard hosted runners are free for a public repository; never spend private minutes.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Keep the write token out of .git/config while tests and builds run.
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+      - name: build
+        run: bash .github/release.sh "$GITHUB_REF_NAME"
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        # A tag with a suffix (v0.2.0-rc.1) is a pre-release, never the latest release.
+        run: |
+          pre=
+          case $GITHUB_REF_NAME in *-*) pre=--prerelease ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes --verify-tag $pre
