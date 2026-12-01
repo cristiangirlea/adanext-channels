@@ -5,11 +5,13 @@
 # and the licence: a .tar.gz on Linux and macOS, a .zip on Windows. SHA256SUMS covers them all.
 # The release workflow runs it on a v* tag; run it by hand to check a release before tagging:
 #
-#   .github/release.sh v0.1.0
+#   bash .github/release.sh v0.1.0
 #
 # Without a tag it builds v0.0.0-dev, which is how CI dry-runs it. The repository is one Go
-# module, so a release is a root vX.Y.Z tag; there are no per-channel tags.
+# module, so a release is a root vX.Y.Z tag; there are no per-channel tags. It works in the
+# repository holding it (RELEASE_ROOT overrides that, for its tests) and replaces its dist/.
 set -euo pipefail
+cd "${RELEASE_ROOT:-$(dirname "$0")/..}"
 
 tag="${1:-v0.0.0-dev}"
 if ! [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then

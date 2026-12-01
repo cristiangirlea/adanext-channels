@@ -32,7 +32,9 @@ shows. Check the download against the release's `SHA256SUMS`. To build from sour
 go install github.com/cristiangirlea/adanext-channels/telegram@latest
 ```
 
-That binary is named for its directory (`telegram`); copy the channel's `channel.json` beside it.
+That binary is named for its directory (`telegram`) and lands in `$(go env GOPATH)/bin` with
+every other one. Move it into a directory of its own with that channel's `channel.json`: Ada reads
+the manifest beside the binary, so two channels must never share a directory.
 
 Read [AGENTS.md](AGENTS.md) and [Writing a channel](docs/writing-a-channel.md) to add a service.
 
