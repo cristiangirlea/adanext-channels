@@ -10,11 +10,55 @@ permissions:
   contents: read
 
 jobs:
+  changes:
+    # Whether the change touches anything but documentation Markdown; if not, the test job
+    # still reports each required check but skips the build and tests.
+    if: ${{ github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          # Documentation Markdown is *.md at the top level and under docs/; anything unclear counts as code.
+          # --no-renames shows both sides of a rename; -z keeps every name unquoted and whole.
+          code=true
+          case "$EVENT" in
+            pull_request) range="$BASE...$HEAD" ;;
+            push) range="$BEFORE..$AFTER" ;;
+            *) range="" ;;
+          esac
+          list="$RUNNER_TEMP/changed"
+          if [ -n "$range" ] && git -c core.quotePath=false diff --no-renames --name-only -z "$range" > "$list" && [ -s "$list" ]; then
+            code=false
+            while IFS= read -r -d '' f; do
+              case "$f" in
+                docs/*.md) ;;
+                */*) code=true ;;
+                *.md) ;;
+                *) code=true ;;
+              esac
+            done < "$list"
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "changes beyond documentation Markdown: $code"
+
   test:
+    needs: changes
     # GitHub's standard hosted runners are free for a public repository; the job skips if the
     # repository is ever private, so it can never spend private minutes. Never a self-hosted
     # runner: public contributions must not run on a maintainer's machines.
-    if: ${{ github.event.repository.private == false }}
+    # always(): if the changes job fails, the required checks fail rather than go missing.
+    if: ${{ always() && github.event.repository.private == false }}
     strategy:
       fail-fast: false
       matrix:
@@ -26,32 +70,51 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: the changes job decided
+        if: needs.changes.result != 'success' || (needs.changes.outputs.code != 'true' && needs.changes.outputs.code != 'false')
+        run: |
+          echo "The changes job did not decide (result: ${{ needs.changes.result }}); failing closed."
+          exit 1
+      - name: documentation only, nothing to build or test
+        if: needs.changes.outputs.code == 'false'
+        run: echo "This change touches only documentation Markdown; the build and tests are skipped."
+      # Documentation changes check out too, for the hidden-characters check.
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
+        if: needs.changes.outputs.code == 'true'
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go build ./...
-      - run: go test -count=1 ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go vet ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go build ./...
+      - if: needs.changes.outputs.code == 'true'
+        run: go test -count=1 ./...
       - name: test with the race detector
-        if: matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-latest'
         run: go test -race -count=1 ./...
       - name: gofmt
+        if: needs.changes.outputs.code == 'true'
         run: test -z "$(gofmt -l .)"
       - name: hook scripts parse
+        if: needs.changes.outputs.code == 'true'
         run: |
           bash -n .claude/hooks/go-rules.sh && bash -n .claude/hooks/go-rules.test.sh
           bash -n .claude/hooks/push-guard.sh && bash -n .claude/hooks/push-guard.test.sh
           bash -n .claude/hooks/hidden-chars.sh && bash -n .claude/hooks/hidden-chars.test.sh
       - name: release dry run
         # The release job only runs on a tag, so its build script is exercised here.
-        if: matrix.os == 'ubuntu-latest'
+        if: needs.changes.outputs.code == 'true' && matrix.os == 'ubuntu-latest'
         run: bash -n .github/release.sh && bash .github/release.test.sh
       - name: the gofmt hook behaves
+        if: needs.changes.outputs.code == 'true'
         run: sh .claude/hooks/go-rules.test.sh
       - name: the push guard behaves
+        if: needs.changes.outputs.code == 'true'
         run: sh .claude/hooks/push-guard.test.sh
+      - name: the hidden-characters check behaves
+        if: needs.changes.outputs.code == 'true'
+        run: sh .claude/hooks/hidden-chars.test.sh
       - name: no hidden characters in tracked files
-        run: |
-          sh .claude/hooks/hidden-chars.test.sh
-          sh .claude/hooks/hidden-chars.sh
+        # Runs for documentation too: Markdown can carry hidden characters.
+        run: sh .claude/hooks/hidden-chars.sh
