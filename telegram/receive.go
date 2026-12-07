@@ -31,6 +31,7 @@ type media struct {
 }
 
 type message struct {
+	ID   int64 `json:"message_id"`
 	Date int64 `json:"date"`
 	From user  `json:"from"`
 	Chat struct {
@@ -121,16 +122,17 @@ func (s *service) inbound(ctx context.Context, u update) (sdk.Inbound, string) {
 	default:
 		return in, "unsupported chat"
 	}
-	if from.ID == 0 || m.Chat.ID == 0 {
-		return in, "missing sender or chat"
+	if from.ID == 0 || m.Chat.ID == 0 || m.ID <= 0 {
+		return in, "missing sender, chat or message"
 	}
 	name := strings.TrimSpace(from.FirstName + " " + from.LastName)
 	if name == "" {
 		name = from.Username
 	}
-	in.ID = strconv.FormatInt(u.ID, 10)
 	in.Sender = p.Sender{ID: strconv.FormatInt(from.ID, 10), Name: s.redact(name)}
 	in.Chat = p.Chat{ID: strconv.FormatInt(m.Chat.ID, 10), Type: &kind}
+	// The ID doubles as a reply target (chat:message) and carries the update for Commit.
+	in.ID = fmt.Sprintf("%s:%d:%d", in.Chat.ID, m.ID, u.ID)
 	if q := u.Query; q != nil {
 		delivery, button, ok := strings.Cut(q.Data, buttonSeparator)
 		if !ok || delivery == "" || button == "" || strings.Contains(button, buttonSeparator) {
@@ -227,7 +229,7 @@ func (s *service) Commit(ctx context.Context, id string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	n, err := strconv.ParseInt(id, 10, 64)
+	n, err := strconv.ParseInt(id[strings.LastIndex(id, ":")+1:], 10, 64)
 	if err != nil {
 		return fmt.Errorf("parse update id: %s", s.redact(err.Error()))
 	}

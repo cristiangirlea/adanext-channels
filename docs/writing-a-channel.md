@@ -59,6 +59,9 @@ After a crash, read from the saved position and replay the remaining messages us
 original IDs. Ada acknowledges replays and keeps the first stored copy. This covers a
 crash before storage and a crash between storage and acknowledgement.
 
+Ada answers a message with a delivery whose `reply_to` is that message's inbound ID, so
+choose an inbound ID that your `Deliver` accepts as a reply target in the same chat.
+
 Each outbound delivery has a host-assigned ID. In-flight repeats share one service call
 and each receives its outcome. The SDK remembers the last 4096 completed IDs with a
 `delivered` outcome or a `bad_request` for an invalid destination, evicting the oldest

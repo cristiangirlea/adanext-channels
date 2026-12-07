@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -94,8 +95,14 @@ func (m *multipartProgress) remember(item partialSend) {
 func (s *service) Deliver(ctx context.Context, d p.Deliver) (string, error) {
 	req := sendMessage{ChatID: d.ChatID}
 	if d.ReplyTo != nil {
+		// An inbound ID adds ":<update id>" to the chat:message form.
 		chat, id, ok := strings.Cut(*d.ReplyTo, ":")
+		id, update, hasUpdate := strings.Cut(id, ":")
 		n, err := strconv.ParseInt(id, 10, 64)
+		if hasUpdate {
+			_, updateErr := strconv.ParseUint(update, 10, 63)
+			err = cmp.Or(err, updateErr)
+		}
 		if !ok || chat != d.ChatID || err != nil || n <= 0 {
 			return "", &sdk.DeliveryError{Code: p.CodeBadRequest, Message: "reply_to must identify a message in the destination chat"}
 		}
