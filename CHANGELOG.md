@@ -5,6 +5,10 @@ All notable changes to this project are documented in this file. The format foll
 
 ## [Unreleased]
 
+### Fixed
+
+- telegram: Ada's replies are delivered, the pairing code included; each inbound message now carries an ID that Telegram accepts as the reply target, where before every reply failed with `bad_request` (#24)
+
 ## [0.1.0] - 2026-12-01
 
 ### Changed
