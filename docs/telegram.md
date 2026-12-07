@@ -21,10 +21,15 @@ A webhook set on the bot makes `getUpdates` return 409. Remove it with
 logs the conflict and retries with backoff. A 401 or 404 from `getMe` or
 `getUpdates` reports `unauthorised` and also backs off.
 
-Ada receives the update ID, sender ID and display name, chat ID and type,
-message time, text or caption, and reply reference when present. For photos
-(largest size), documents, audio, video and voice it reports a file reference,
-name, MIME type and byte size. File contents stay on Telegram.
+Ada receives a message ID of the form `<chat ID>:<message ID>:<update ID>`,
+the sender ID and display name, chat ID and type, message time, text or
+caption, and reply reference when present. Ada can reply to a message by that
+ID; the update ID tells the channel how far to confirm polling once Ada
+acknowledges it. For a button press, the message ID is the bot's message that
+carries the buttons, so a reply appears under that prompt. A message without
+a Telegram message ID is skipped. For photos (largest size), documents, audio,
+video and voice it reports a file reference, name, MIME type and byte size.
+File contents stay on Telegram.
 
 ## What the channel sends
 

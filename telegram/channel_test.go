@@ -101,8 +101,11 @@ func start(t *testing.T, server *httptest.Server, groups bool) (*fakecore.Core, 
 }
 
 func msg(id int, chatType string, bot bool, fields string) string {
-	return fmt.Sprintf(`{"update_id":%d,"message":{"date":1700000000,"chat":{"id":-42,"type":%q},"from":{"id":7,"first_name":"Ada","last_name":"Lovelace","is_bot":%t},%s}}`, id, chatType, bot, fields)
+	return fmt.Sprintf(`{"update_id":%d,"message":{"message_id":%d,"date":1700000000,"chat":{"id":-42,"type":%q},"from":{"id":7,"first_name":"Ada","last_name":"Lovelace","is_bot":%t},%s}}`, id, 10*id, chatType, bot, fields)
 }
+
+// inboundID is the ID msg's update reaches the core with.
+func inboundID(id int) string { return fmt.Sprintf("-42:%d:%d", 10*id, id) }
 
 func batch(updates ...string) handler {
 	return func(w http.ResponseWriter, r *http.Request, args map[string]any) {
@@ -137,12 +140,60 @@ func TestInboundMediaAndReply(t *testing.T) {
 	c, _, _ := start(t, api(t, map[string]handler{"getUpdates": batch(updates...)}), groupsEnabled())
 	for i, att := range want {
 		in := c.NextInbound()
-		if in.ID != strconv.Itoa(i+1) || in.Text != "hello [redacted]" || in.Time != "2023-11-14T22:13:20Z" ||
+		if in.ID != inboundID(i+1) || in.Text != "hello [redacted]" || in.Time != "2023-11-14T22:13:20Z" ||
 			in.Chat.ID != "-42" || in.Chat.Type == nil || *in.Chat.Type != "group" || in.Sender != (p.Sender{ID: "7", Name: "Ada Lovelace"}) ||
 			in.ReplyTo == nil || *in.ReplyTo != "-42:123" || !slices.Equal(in.Attachments, []p.Attachment{att}) {
 			t.Fatalf("incorrect mapping for %s", att.Ref)
 		}
 		c.Ack(in.ID)
+	}
+}
+
+func TestInboundIDIsReplyTarget(t *testing.T) {
+	updates := []string{
+		`{"update_id":5,"callback_query":{"id":"old","from":{"id":7},"message":{"chat":{"id":-42,"type":"private"}},"data":"delivery\u001fyes"}}`,
+		`{"update_id":6,"message":{"chat":{"id":-42,"type":"private"},"from":{"id":7},"text":"no message id"}}`,
+		msg(7, "private", false, `"text":"hi"`),
+		`{"update_id":8,"callback_query":{"id":"q","from":{"id":7},"message":{"message_id":80,"chat":{"id":-42,"type":"private"}},"data":"delivery\u001fyes"}}`,
+	}
+	offsets := make(chan any, 4)
+	replies := make(chan any, 4)
+	server := api(t, map[string]handler{
+		"getUpdates": func(w http.ResponseWriter, r *http.Request, args map[string]any) {
+			offsets <- args["offset"]
+			batch(updates...)(w, r, args)
+		},
+		"answerCallbackQuery": func(w http.ResponseWriter, r *http.Request, args map[string]any) {
+			fmt.Fprint(w, `{"ok":true,"result":true}`)
+		},
+		"sendMessage": func(w http.ResponseWriter, r *http.Request, args map[string]any) {
+			params, _ := args["reply_parameters"].(map[string]any)
+			replies <- params["message_id"]
+			fmt.Fprint(w, `{"ok":true,"result":{"message_id":99,"chat":{"id":-42}}}`)
+		},
+	})
+	c, _, _ := start(t, server, false)
+	for _, want := range []float64{70, 80} {
+		in := c.NextInbound()
+		id := in.ID
+		if _, failed := c.Deliver(p.Deliver{ID: "reply" + strconv.Itoa(int(want)), ChatID: in.Chat.ID, ReplyTo: &id, Text: "ok"}); failed != nil {
+			t.Fatalf("reply to inbound %q: %s", id, failed.Error.Message)
+		}
+		if got := <-replies; got != want {
+			t.Fatalf("reply to inbound %q went to message %v", id, got)
+		}
+		c.Ack(id)
+	}
+	if <-offsets != nil {
+		t.Fatal("first poll has an offset")
+	}
+	select {
+	case offset := <-offsets:
+		if offset != float64(9) {
+			t.Fatalf("offset after acks = %v", offset)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no poll after the acks")
 	}
 }
 
@@ -169,7 +220,7 @@ func TestReplayOffsetsAndSkips(t *testing.T) {
 		fmt.Fprintf(w, `{"ok":true,"result":[%s]}`, strings.Join(updates[first:], ","))
 	}})
 	c, logs, _ := start(t, server, false)
-	ids := []string{"11", "13", "14"}
+	ids := []string{inboundID(11), inboundID(13), inboundID(14)}
 	for session := range 2 {
 		if session == 1 {
 			c.Restart()
@@ -183,10 +234,10 @@ func TestReplayOffsetsAndSkips(t *testing.T) {
 		if got := <-polls; got != -1 {
 			t.Fatalf("initial offset %d", got)
 		}
-		c.Ack("14")
-		c.Ack("11")
+		c.Ack(ids[2])
+		c.Ack(ids[0])
 	}
-	c.Ack("13")
+	c.Ack(ids[1])
 	select {
 	case offset := <-polls:
 		if offset != 16 {
@@ -222,13 +273,13 @@ func TestOnlySkippedUpdatesAdvance(t *testing.T) {
 		}
 	}})
 	c, _, _ := start(t, server, false)
-	if in := c.NextInbound(); in.ID != "52" || in.Text != "keep" {
+	if in := c.NextInbound(); in.ID != inboundID(52) || in.Text != "keep" {
 		t.Fatal("wrong update")
 	}
 }
 
 func TestCallbackAnswerFailureStillDelivers(t *testing.T) {
-	callback := `{"update_id":9,"callback_query":{"id":"q","from":{"id":31,"username":"reader"},"message":{"chat":{"id":42,"type":"private"}},"data":"delivery\u001fyes"}}`
+	callback := `{"update_id":9,"callback_query":{"id":"q","from":{"id":31,"username":"reader"},"message":{"message_id":5,"chat":{"id":42,"type":"private"}},"data":"delivery\u001fyes"}}`
 	var answered atomic.Bool
 	server := api(t, map[string]handler{"getUpdates": batch(callback), "answerCallbackQuery": func(w http.ResponseWriter, r *http.Request, args map[string]any) {
 		answered.Store(args["callback_query_id"] == "q")
@@ -237,7 +288,7 @@ func TestCallbackAnswerFailureStillDelivers(t *testing.T) {
 	}})
 	c, logs, _ := start(t, server, false)
 	in := c.NextInbound()
-	if !answered.Load() || !strings.Contains(logs.String(), "answerCallbackQuery") || in.ID != "9" || in.Chat.ID != "42" || in.Sender != (p.Sender{ID: "31", Name: "reader"}) || in.Text != "" || in.Action == nil || *in.Action != (p.Action{DeliveryID: "delivery", ButtonID: "yes"}) {
+	if !answered.Load() || !strings.Contains(logs.String(), "answerCallbackQuery") || in.ID != "42:5:9" || in.Chat.ID != "42" || in.Sender != (p.Sender{ID: "31", Name: "reader"}) || in.Text != "" || in.Action == nil || *in.Action != (p.Action{DeliveryID: "delivery", ButtonID: "yes"}) {
 		t.Fatal("incorrect callback handling")
 	}
 }
@@ -253,7 +304,7 @@ func TestSkippedCallbacksAreAnswered(t *testing.T) {
 		{"bot", "private", "delivery" + buttonSeparator + "ok", true},
 	} {
 		data, _ := json.Marshal(tc.data)
-		updates = append(updates, fmt.Sprintf(`{"update_id":%d,"callback_query":{"id":%q,"from":{"id":7,"is_bot":%t},"message":{"chat":{"id":42,"type":%q}},"data":%s}}`, i+1, tc.id, tc.bot, tc.chat, data))
+		updates = append(updates, fmt.Sprintf(`{"update_id":%d,"callback_query":{"id":%q,"from":{"id":7,"is_bot":%t},"message":{"message_id":1,"chat":{"id":42,"type":%q}},"data":%s}}`, i+1, tc.id, tc.bot, tc.chat, data))
 	}
 	updates = append(updates, `{"update_id":4,"callback_query":{"id":"inline"}}`, msg(5, "private", false, `"text":"done"`))
 	var answers capture
@@ -262,7 +313,7 @@ func TestSkippedCallbacksAreAnswered(t *testing.T) {
 		fmt.Fprint(w, `{"ok":true,"result":true}`)
 	}})
 	c, _, _ := start(t, server, false)
-	if in := c.NextInbound(); in.ID != "5" || answers.String() != "group\nbad-data\nbot\ninline\n" {
+	if in := c.NextInbound(); in.ID != inboundID(5) || answers.String() != "group\nbad-data\nbot\ninline\n" {
 		t.Fatalf("first inbound %s, callback answers %q", in.ID, answers.String())
 	}
 }
@@ -333,6 +384,21 @@ func TestDeliveryValidationBeforeSend(t *testing.T) {
 				t.Fatalf("unexpected failure: %v", err)
 			}
 		})
+	}
+}
+
+func TestReplyTargetMustNameAMessageInTheChat(t *testing.T) {
+	server := api(t, nil) // Any service call fails the test.
+	s := newService(server.URL, marker, false, io.Discard)
+	for _, tc := range []struct{ chat, reply string }{
+		{"42", "42"}, {"42", "43:9"}, {"42", "43:9:1"}, {"-42", "-43:9:1"}, {"-42", "42:9:1"},
+		{"42", "42:0"}, {"42", "42:x"}, {"42", "42:9:"}, {"42", "42:9:x"}, {"42", "42:9:-1"}, {"42", "42:9:1:2"},
+	} {
+		_, err := s.Deliver(t.Context(), p.Deliver{ID: "d", ChatID: tc.chat, ReplyTo: &tc.reply, Text: "ok"})
+		var failure *sdk.DeliveryError
+		if !errors.As(err, &failure) || failure.Code != p.CodeBadRequest {
+			t.Errorf("reply_to %q in chat %s: %v", tc.reply, tc.chat, err)
+		}
 	}
 }
 
@@ -565,7 +631,7 @@ func TestManifestAndMissingToken(t *testing.T) {
 
 func TestCommitMonotonic(t *testing.T) {
 	s := newService("", marker, false, io.Discard)
-	for _, id := range []string{"300", "100", "300"} {
+	for _, id := range []string{"-42:7:300", "-42:5:100", "-42:7:300"} {
 		if err := s.Commit(t.Context(), id); err != nil {
 			t.Fatal(err)
 		}
