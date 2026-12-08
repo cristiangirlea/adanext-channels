@@ -102,13 +102,25 @@ Install `channel.json` beside the executable. The echo channel ships this manife
 
 `sdk.LoadManifest(path)` validates the file. Names use 1 to 64 lowercase ASCII letters,
 digits or hyphens. The token environment variable starts with an uppercase letter and
-contains only uppercase letters, digits and underscores. Declare at least one host.
+contains only uppercase letters, digits and underscores, and is not `ADA_CHANNEL_PROXY`. Declare at least one host.
 Use an exact hostname or a single leading wildcard label. For example, `*.discord.gg`
 matches `gateway-us-east1-b.discord.gg`. The wildcard covers exactly one label and the
 suffix must be a valid hostname. Unknown and duplicate fields are refused. Ada gives each
 channel only the secret variable its manifest names. Ada records and displays the declared
-hosts. [Ada's isolation work](https://github.com/cristiangirlea/adanext-ada/issues/8) will
-enforce those host limits.
+hosts, and can hold a channel to them through a proxy (see [Network](#network)).
+
+## Network
+
+A channel connects directly unless Ada sets `ADA_CHANNEL_PROXY` (`sdk.ProxyEnv`). Then
+every connection the channel makes, HTTP requests and WebSockets alike, goes through that
+proxy, which opens tunnels only to port 443 of the hosts in `channel.json`. Read the
+variable once at start with `sdk.Proxy(os.Getenv(sdk.ProxyEnv))`: it gives nil when the
+variable is unset or empty, and an error for anything but `http://127.0.0.1:PORT` or
+`http://[::1]:PORT`. On that error the channel stops at once, since connecting directly
+would get around the limit. Build HTTP clients on `sdk.Transport(proxy)`. Never use the
+usual proxy variables (`HTTPS_PROXY` and the rest), and never dial a host yourself: a
+connection that skips the proxy is refused only where Ada's account or container settings
+keep the channel off the network.
 
 ## Test with the fake core
 
@@ -118,6 +130,14 @@ Create a fresh service on each invocation. For a subprocess, wrap a command fact
 Call `Handshake()`, read messages with `NextInbound()` and send explicit `Ack(id)` calls.
 `Deliver(d)` returns either a delivered frame or a failure. `Restart()` interrupts the
 channel and starts another. Handshake again and inspect `Stored()` for duplicates and order.
+
+To test the [Network](#network) rules, `fakecore.StartProxy(t, "")` gives a loopback proxy
+that records each CONNECT target (`Next(t)`) and refuses it; set `sdk.ProxyEnv` to its `URL`.
+Pass a test server's address instead of `""` to tunnel every CONNECT there. Guard the test so
+a channel that skips the proxy reaches no real service: `fakecore.GuardDial(t, allowed...)`
+makes every transport cloned from `http.DefaultTransport` during the test dial only the
+allowed addresses and records the rest (`Refused()`), and a `fakecore.StartSentinel(t)`
+address as a WebSocket target reports with `Touched()` whether anything dialled it directly.
 
 Run `go test ./echo` for the complete helper-process example. Build the reference with
 `go build -o echo/ada-channel-echo ./echo` (add `.exe` on Windows). Pass `-dir DIR` to use

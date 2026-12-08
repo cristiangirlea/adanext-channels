@@ -85,7 +85,7 @@ func start(t *testing.T, server *httptest.Server, groups bool) (*fakecore.Core, 
 		}
 	})
 	core := fakecore.Start(t, func(ctx context.Context, in io.Reader, out io.Writer) error {
-		s := newService(server.URL, marker, groups, logs)
+		s := newService(server.URL, marker, groups, nil, logs)
 		s.backoff.Sleep = func(ctx context.Context, d time.Duration) error {
 			if d <= 0 || d > 5*time.Minute {
 				t.Errorf("unexpected backoff %v", d)
@@ -377,7 +377,7 @@ func TestDeliveryValidationBeforeSend(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := api(t, nil) // Any service call fails the test.
-			s := newService(server.URL, marker, false, io.Discard)
+			s := newService(server.URL, marker, false, nil, io.Discard)
 			_, err := s.Deliver(t.Context(), p.Deliver{ID: "d", ChatID: "42", Text: tc.text, Buttons: tc.buttons})
 			var failure *sdk.DeliveryError
 			if !errors.As(err, &failure) || failure.Code != p.CodeBadRequest || tc.buttons == nil && failure.Message != "nothing to send" {
@@ -389,7 +389,7 @@ func TestDeliveryValidationBeforeSend(t *testing.T) {
 
 func TestReplyTargetMustNameAMessageInTheChat(t *testing.T) {
 	server := api(t, nil) // Any service call fails the test.
-	s := newService(server.URL, marker, false, io.Discard)
+	s := newService(server.URL, marker, false, nil, io.Discard)
 	for _, tc := range []struct{ chat, reply string }{
 		{"42", "42"}, {"42", "43:9"}, {"42", "43:9:1"}, {"-42", "-43:9:1"}, {"-42", "42:9:1"},
 		{"42", "42:0"}, {"42", "42:x"}, {"42", "42:9:"}, {"42", "42:9:x"}, {"42", "42:9:-1"}, {"42", "42:9:1:2"},
@@ -534,7 +534,7 @@ func TestPollingErrorsBackOffAndRecover(t *testing.T) {
 			var logs, wire capture
 			var waits atomic.Int32
 			c := fakecore.Start(t, func(ctx context.Context, in io.Reader, out io.Writer) error {
-				s := newService(server.URL, marker, false, &logs)
+				s := newService(server.URL, marker, false, nil, &logs)
 				s.backoff.Sleep = func(ctx context.Context, delay time.Duration) error {
 					if delay <= 0 {
 						t.Errorf("retry delay %v", delay)
@@ -564,7 +564,7 @@ func TestNetworkErrorSafeBeforeSDK(t *testing.T) {
 	server := httptest.NewServer(http.NotFoundHandler())
 	server.Close()
 	var logs bytes.Buffer
-	s := newService(server.URL, marker, false, &logs)
+	s := newService(server.URL, marker, false, nil, &logs)
 	_, err := s.Deliver(t.Context(), p.Deliver{ID: "d", ChatID: "42", Text: "hello"})
 	var failure *sdk.DeliveryError
 	if !errors.As(err, &failure) || failure.Code != p.CodeInternal || strings.Contains(err.Error()+logs.String(), marker) {
@@ -587,7 +587,7 @@ func TestNoRedirect(t *testing.T) {
 }
 
 func TestTransportIgnoresEnvironmentProxy(t *testing.T) {
-	s := newService(apiBase, marker, false, io.Discard)
+	s := newService(apiBase, marker, false, nil, io.Discard)
 	transport, ok := s.client.Transport.(*http.Transport)
 	if !ok || transport.Proxy != nil {
 		t.Fatal("Telegram requests can be routed by an environment proxy")
@@ -630,7 +630,7 @@ func TestManifestAndMissingToken(t *testing.T) {
 }
 
 func TestCommitMonotonic(t *testing.T) {
-	s := newService("", marker, false, io.Discard)
+	s := newService("", marker, false, nil, io.Discard)
 	for _, id := range []string{"-42:7:300", "-42:5:100", "-42:7:300"} {
 		if err := s.Commit(t.Context(), id); err != nil {
 			t.Fatal(err)

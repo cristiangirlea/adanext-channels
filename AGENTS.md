@@ -12,7 +12,7 @@ See [Writing a channel](docs/writing-a-channel.md) for the service interface and
 | Path | Holds |
 |---|---|
 | `sdk/` | Shared channel runtime, splitting, formatting, retries, logging and manifest validation. |
-| `sdk/fakecore/` | Pipe-based host and message store for channel tests. |
+| `sdk/fakecore/` | Pipe-based host and message store, a test proxy and dial guards for channel tests. |
 | `echo/` | Directory-backed reference channel, manifest and process tests. |
 | `<channel>/` | One channel each (`telegram/`, `discord/`, ...): its `main`, manifest and tests. |
 | `.claude/hooks/` | gofmt, push and hidden-character checks; their tests run in CI. |

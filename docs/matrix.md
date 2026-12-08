@@ -18,8 +18,11 @@ hosts declared in that manifest. For another homeserver, add its hostname to
 
 The channel checks its account with `whoami`. An invalid token reports
 `unauthorised` and stops polling. Replace the token and restart the channel.
-Requests carry the token in the Authorization header and go directly to the
-configured homeserver. Redirects and environment proxies are disabled.
+Requests carry the token in the Authorization header and go to the configured
+homeserver, directly or through the proxy Ada gives the channel (see
+[Writing a channel](writing-a-channel.md#network)). Redirects are refused and the
+usual proxy variables are ignored. Ada's proxy reaches port 443 only, so with it a
+homeserver on another port cannot be reached.
 
 ## Rooms and messages
 

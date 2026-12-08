@@ -133,7 +133,7 @@ func (f *fixture) service() *service {
 		if addr != "wss://wss-primary.slack.com/link?ticket=temporary" {
 			return nil, errors.New("unexpected socket URL")
 		}
-		return ws.Dial(ctx, f.socket+"/link?ticket=temporary", h)
+		return ws.Dial(ctx, f.socket+"/link?ticket=temporary", h, nil)
 	}
 	s.backoff = sdk.Backoff{Base: time.Millisecond, Max: 5 * time.Millisecond}
 	return s

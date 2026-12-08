@@ -3,6 +3,7 @@ package ws_test
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/cristiangirlea/adanext-channels/internal/ws"
 	"github.com/cristiangirlea/adanext-channels/internal/ws/wstest"
+	"github.com/cristiangirlea/adanext-channels/sdk/fakecore"
 )
 
 func server(t *testing.T, f func(*wstest.Peer)) string {
@@ -61,7 +63,7 @@ func TestMessagesAndControlFrames(t *testing.T) {
 				t.Error("missing close reply")
 			}
 		})
-		c, err := ws.Dial(t.Context(), addr, nil)
+		c, err := ws.Dial(t.Context(), addr, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +85,7 @@ func TestMessagesAndControlFrames(t *testing.T) {
 func TestInvalidServerFrames(t *testing.T) {
 	for _, frame := range [][]byte{{0x81, 0x80}, {0x80, 0}, {0xc1, 0}, {0x09, 0}, {0x88, 1, 0}, {0x81, 126, 0, 2}, {0x82, 127, 0, 0, 0, 0, 0, 0x40, 0, 1}} {
 		addr := server(t, func(p *wstest.Peer) { p.Write(frame); p.Frame() })
-		c, err := ws.Dial(t.Context(), addr, nil)
+		c, err := ws.Dial(t.Context(), addr, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +107,7 @@ func TestBadUpgrade(t *testing.T) {
 			w.Header().Set("Sec-WebSocket-Accept", "wrong")
 			w.WriteHeader(status)
 		}))
-		_, err := ws.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+		_, err := ws.Dial(t.Context(), "ws"+strings.TrimPrefix(srv.URL, "http"), nil, nil)
 		srv.Close()
 		if err == nil {
 			t.Fatal(status)
@@ -122,7 +124,7 @@ func TestReadLimitIncludesAllFragments(t *testing.T) {
 			t.Error("expected close code 1009")
 		}
 	})
-	c, err := ws.Dial(t.Context(), addr, nil)
+	c, err := ws.Dial(t.Context(), addr, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +140,7 @@ func TestReadTimeoutClosesStream(t *testing.T) {
 			t.Error("expected the stream to close")
 		}
 	})
-	c, err := ws.Dial(t.Context(), addr, nil)
+	c, err := ws.Dial(t.Context(), addr, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +166,7 @@ func TestLocalClose(t *testing.T) {
 		close(replied)
 		p.Send(0x88, body)
 	})
-	c, err := ws.Dial(t.Context(), addr, nil)
+	c, err := ws.Dial(t.Context(), addr, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,5 +175,79 @@ func TestLocalClose(t *testing.T) {
 	case <-replied:
 	default:
 		t.Fatal("Close returned before the peer could answer")
+	}
+}
+
+func TestDialGoesThroughTheProxy(t *testing.T) {
+	done := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(done)
+		p, err := wstest.Upgrade(w, r)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer p.Close()
+		if code, msg, err := p.Frame(); code != 0x81 || string(msg) != "hello" || err != nil {
+			t.Error("incorrect client message")
+			return
+		}
+		p.Send(0x81, []byte("hi"))
+		p.Frame()
+	}))
+	defer srv.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(srv.Certificate())
+	defer ws.TrustForTest(roots)()
+	// The test certificate names example.com, which the proxy never dials: it tunnels to srv.
+	proxy := fakecore.StartProxy(t, srv.Listener.Addr().String())
+	var dials fakecore.Dials
+	defer ws.DialForTest(dials.Dial(proxy.URL.Host))()
+	c, err := ws.Dial(t.Context(), "wss://example.com/gateway", nil, proxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if target := proxy.Next(t); target != "example.com:443" {
+		t.Fatalf("CONNECT %s, want example.com:443", target)
+	}
+	if err := c.Write(t.Context(), []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if msg, err := c.Read(t.Context()); err != nil || string(msg) != "hi" {
+		t.Fatal("no answer through the proxy", err)
+	}
+	c.Close(1000, "")
+	<-done
+	if refused := dials.Refused(); len(refused) != 0 {
+		t.Fatalf("dialled around the proxy: %v", refused)
+	}
+}
+
+func TestDialNeverGoesAroundARefusingProxy(t *testing.T) {
+	proxy := fakecore.StartProxy(t, "")
+	var dials fakecore.Dials
+	defer ws.DialForTest(dials.Dial(proxy.URL.Host))()
+	if _, err := ws.Dial(t.Context(), "wss://gateway.invalid/gateway", nil, proxy.URL); err == nil {
+		t.Fatal("dial succeeded past a refusing proxy")
+	}
+	if target := proxy.Next(t); target != "gateway.invalid:443" {
+		t.Fatalf("CONNECT %s, want gateway.invalid:443", target)
+	}
+	if refused := dials.Refused(); len(refused) != 0 {
+		t.Fatalf("dialled around the refusing proxy: %v", refused)
+	}
+}
+
+func TestDialWithoutAProxyIgnoresTheProxyVariables(t *testing.T) {
+	proxy := fakecore.StartProxy(t, "")
+	t.Setenv("HTTPS_PROXY", proxy.URL.String())
+	t.Setenv("ALL_PROXY", proxy.URL.String())
+	var dials fakecore.Dials
+	defer ws.DialForTest(dials.Dial())()
+	if _, err := ws.Dial(t.Context(), "wss://gateway.invalid/gateway", nil, nil); err == nil {
+		t.Fatal("dial succeeded with nowhere to go")
+	}
+	if refused := dials.Refused(); len(refused) != 1 || refused[0] != "gateway.invalid:443" {
+		t.Fatalf("dialled %v, want gateway.invalid:443 directly", refused)
 	}
 }

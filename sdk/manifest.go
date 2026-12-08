@@ -35,6 +35,10 @@ func (m Manifest) Validate() error {
 	if !envName.MatchString(m.SecretEnv) {
 		return errors.New("manifest: invalid secret_env")
 	}
+	// Ada sets that variable itself: as a secret it would let the user's environment choose the proxy.
+	if m.SecretEnv == ProxyEnv {
+		return errors.New("manifest: secret_env names " + ProxyEnv)
+	}
 	if len(m.Hosts) == 0 {
 		return errors.New("manifest: hosts is empty")
 	}

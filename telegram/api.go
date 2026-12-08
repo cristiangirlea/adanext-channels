@@ -31,9 +31,9 @@ type service struct {
 	state          string
 }
 
-func newService(baseURL, token string, groups bool, stderr io.Writer) *service {
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+// newService connects through proxy, the one Ada gave the channel, or directly when it is nil.
+func newService(baseURL, token string, groups bool, proxy *url.URL, stderr io.Writer) *service {
+	transport := sdk.Transport(proxy)
 	return &service{
 		baseURL: baseURL, token: token, groups: groups,
 		client: &http.Client{

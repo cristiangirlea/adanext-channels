@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha1"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/binary"
 	"errors"
@@ -39,7 +41,15 @@ type CloseError struct{ Code int }
 
 func (e *CloseError) Error() string { return fmt.Sprintf("websocket closed (%d)", e.Code) }
 
-func Dial(ctx context.Context, address string, header http.Header) (*Conn, error) {
+// testRoots replaces the system's certificate authorities in tests, whose servers have their own.
+var testRoots *x509.CertPool
+
+// dialContext opens the connection; tests replace it so a connection that skips the proxy
+// reaches no real service.
+var dialContext = (&net.Dialer{Timeout: 10 * time.Second}).DialContext
+
+// Dial opens a WebSocket connection to address, through proxy when it is not nil.
+func Dial(ctx context.Context, address string, header http.Header, proxy *url.URL) (*Conn, error) {
 	u, err := url.Parse(address)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return nil, errors.New("invalid websocket URL")
@@ -72,11 +82,16 @@ func Dial(ctx context.Context, address string, header http.Header) (*Conn, error
 	req.Header.Set("Sec-WebSocket-Key", key)
 	req.Header.Del("Sec-WebSocket-Extensions")
 	// Keep the transport's TLS verification and retain the socket for per-operation cancellation.
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	var socket net.Conn
 	trace := &httptrace.ClientTrace{GotConn: func(info httptrace.GotConnInfo) { socket = info.Conn }}
-	transport := &http.Transport{DialContext: dialer.DialContext, Protocols: new(http.Protocols), DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second}
+	transport := &http.Transport{DialContext: dialContext, Protocols: new(http.Protocols), DisableCompression: true, TLSHandshakeTimeout: 10 * time.Second, ResponseHeaderTimeout: 15 * time.Second}
 	transport.Protocols.SetHTTP1(true)
+	if proxy != nil {
+		transport.Proxy = http.ProxyURL(proxy)
+	}
+	if testRoots != nil {
+		transport.TLSClientConfig = &tls.Config{RootCAs: testRoots}
+	}
 	defer transport.CloseIdleConnections()
 	resp, err := transport.RoundTrip(req.WithContext(httptrace.WithClientTrace(ctx, trace)))
 	if err != nil {

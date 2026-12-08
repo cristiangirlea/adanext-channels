@@ -120,7 +120,7 @@ func TestManifest(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, edit := range []func(*Manifest){
-		func(m *Manifest) { m.Name = "Echo" }, func(m *Manifest) { m.Name = strings.Repeat("a", 65) }, func(m *Manifest) { m.SecretEnv = "_TOKEN" },
+		func(m *Manifest) { m.Name = "Echo" }, func(m *Manifest) { m.Name = strings.Repeat("a", 65) }, func(m *Manifest) { m.SecretEnv = "_TOKEN" }, func(m *Manifest) { m.SecretEnv = ProxyEnv },
 		func(m *Manifest) { m.Label = "bad\n" }, func(m *Manifest) { m.Hosts = nil },
 	} {
 		m := base

@@ -6,6 +6,7 @@ import (
 	"io"
 	"math/rand/v2"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -18,7 +19,11 @@ import (
 
 var info = sdk.Info{Name: "discord", Label: "Discord", Version: "1"}
 
-type config struct{ apiBase, token, guild, channels, stateDir string }
+type config struct {
+	apiBase, token, guild, channels, stateDir string
+	// proxy is the one Ada gave the channel, or nil to connect directly.
+	proxy *url.URL
+}
 
 type service struct {
 	config
@@ -56,11 +61,12 @@ func newService(cfg config, stderr io.Writer) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport := sdk.Transport(cfg.proxy)
 	return &service{
-		config:              cfg,
-		dialGateway:         ws.Dial,
+		config: cfg,
+		dialGateway: func(ctx context.Context, address string, header http.Header) (*ws.Conn, error) {
+			return ws.Dial(ctx, address, header, cfg.proxy)
+		},
 		now:                 time.Now,
 		wait:                func(ctx context.Context, d time.Duration) error { return (sdk.Backoff{}).Wait(ctx, 0, d) },
 		invalidSessionDelay: func() time.Duration { return time.Second + time.Duration(rand.Int64N(int64(4*time.Second)+1)) },
@@ -114,7 +120,12 @@ func serve(ctx context.Context, in io.Reader, out, stderr io.Writer) int {
 		channels: os.Getenv("ADA_DISCORD_CHANNELS"),
 		stateDir: os.Getenv("ADA_DISCORD_STATE_DIR"),
 	}
-	s, err := newService(cfg, stderr)
+	proxy, err := sdk.Proxy(os.Getenv(sdk.ProxyEnv))
+	cfg.proxy = proxy
+	var s *service
+	if err == nil {
+		s, err = newService(cfg, stderr)
+	}
 	if err != nil {
 		log := sdk.Logger{Writer: stderr, Redact: []string{cfg.token}}
 		log.Printf("discord: %v", err)

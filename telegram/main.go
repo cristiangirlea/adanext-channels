@@ -24,12 +24,17 @@ func groupsEnabled() bool {
 
 func serve(ctx context.Context, in io.Reader, out, stderr io.Writer) int {
 	token := os.Getenv("ADA_TELEGRAM_TOKEN")
-	s := newService(apiBase, token, groupsEnabled(), stderr)
+	proxy, err := sdk.Proxy(os.Getenv(sdk.ProxyEnv))
+	s := newService(apiBase, token, groupsEnabled(), proxy, stderr)
 	if token == "" {
 		s.log.Printf("telegram: ADA_TELEGRAM_TOKEN is required")
 		return p.ExitFailed
 	}
-	err := sdk.Run(ctx, info, s, in, out, s.log)
+	if err != nil {
+		s.log.Printf("telegram: %v", err)
+		return p.ExitFailed
+	}
+	err = sdk.Run(ctx, info, s, in, out, s.log)
 	if errors.Is(err, sdk.ErrRefused) {
 		return p.ExitRefused
 	}
