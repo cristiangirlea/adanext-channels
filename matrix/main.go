@@ -23,6 +23,8 @@ var info = sdk.Info{Name: "matrix", Label: "Matrix", Version: "1"}
 type settings struct {
 	home, token, dir string
 	groups           bool
+	// proxy is the one Ada gave the channel, or nil to connect directly.
+	proxy *url.URL
 }
 
 func readSettings() (settings, error) {
@@ -36,6 +38,11 @@ func readSettings() (settings, error) {
 	if cfg.home == "" {
 		cfg.home = "https://matrix.org"
 	}
+	proxy, err := sdk.Proxy(os.Getenv(sdk.ProxyEnv))
+	if err != nil {
+		return cfg, err
+	}
+	cfg.proxy = proxy
 	return cfg, validateHome(cfg.home)
 }
 
@@ -79,8 +86,7 @@ func newService(cfg settings, manifestPath string, stderr io.Writer) (*service, 
 		}
 	}
 	cfg.home = "https://" + strings.ToLower(u.Host)
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport := sdk.Transport(cfg.proxy)
 	return &service{
 		settings: cfg,
 		client: &http.Client{

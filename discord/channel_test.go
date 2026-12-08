@@ -113,7 +113,7 @@ func (f *fixture) service() *service {
 		default:
 			return nil, fmt.Errorf("unmapped fake gateway %s", u.Host)
 		}
-		return ws.Dial(ctx, f.gateway+u.RequestURI(), h)
+		return ws.Dial(ctx, f.gateway+u.RequestURI(), h, nil)
 	}
 	s.now = func() time.Time { return time.Unix(100, f.elapsed.Load()) }
 	s.wait = func(ctx context.Context, d time.Duration) error { f.elapsed.Add(int64(d)); return ctx.Err() }

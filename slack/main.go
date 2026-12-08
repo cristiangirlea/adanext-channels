@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -21,7 +22,11 @@ var appToken = regexp.MustCompile(`^xapp-[!-~]+$`)
 var botToken = regexp.MustCompile(`^xoxb-[!-~]+$`)
 var chatID = regexp.MustCompile(`^[CDG][A-Z0-9]+$`)
 
-type config struct{ apiBase, tokens, channels, stateDir string }
+type config struct {
+	apiBase, tokens, channels, stateDir string
+	// proxy is the one Ada gave the channel, or nil to connect directly.
+	proxy *url.URL
+}
 type service struct {
 	apiBase, app, bot, stateDir string
 	client                      *http.Client
@@ -75,8 +80,7 @@ func newService(cfg config, stderr io.Writer) (*service, error) {
 	if err != nil {
 		return nil, err
 	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
-	transport.Proxy = nil
+	transport := sdk.Transport(cfg.proxy)
 	return &service{
 		apiBase:   cfg.apiBase,
 		app:       app,
@@ -93,9 +97,11 @@ func newService(cfg config, stderr io.Writer) (*service, error) {
 			Timeout:       15 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		log:     &sdk.Logger{Writer: stderr, Redact: []string{app, bot}},
-		redact:  strings.NewReplacer(app, "[redacted]", bot, "[redacted]"),
-		dial:    ws.Dial,
+		log:    &sdk.Logger{Writer: stderr, Redact: []string{app, bot}},
+		redact: strings.NewReplacer(app, "[redacted]", bot, "[redacted]"),
+		dial: func(ctx context.Context, address string, header http.Header) (*ws.Conn, error) {
+			return ws.Dial(ctx, address, header, cfg.proxy)
+		},
 		backoff: sdk.Backoff{Base: time.Second, Max: time.Minute, Jitter: 0.2},
 		events:  make(chan incoming, 64),
 		done:    make(chan struct{}),
@@ -117,7 +123,12 @@ func serve(ctx context.Context, in io.Reader, out, stderr io.Writer) int {
 		channels: os.Getenv("ADA_SLACK_CHANNELS"),
 		stateDir: os.Getenv("ADA_SLACK_STATE_DIR"),
 	}
-	s, err := newService(cfg, stderr)
+	proxy, err := sdk.Proxy(os.Getenv(sdk.ProxyEnv))
+	cfg.proxy = proxy
+	var s *service
+	if err == nil {
+		s, err = newService(cfg, stderr)
+	}
 	if err != nil {
 		log := sdk.Logger{Writer: stderr, Redact: strings.Split(cfg.tokens, ",")}
 		log.Printf("slack: %v", err)
