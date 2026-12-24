@@ -611,7 +611,7 @@ cfg_get() {
 }
 # check_env TEXT: refuses a GIT_ or home variable that env_awk finds in TEXT.
 check_env() {
-  ev=$(printf '%s' "$1" | awk "$env_awk")
+  ev=$(printf '%s' "$1" 2>/dev/null | awk "$env_awk" 2>/dev/null)
   case $? in
     0) ;;
     3) refuse "$ev" ;;

@@ -1087,6 +1087,20 @@ allowed "cat > n.md <<'EOF'\\n${long}EOF\\npwsh -Command ls"
 # The check fails closed when awk cannot run.
 (PATH="$tmp/noawk:$PATH"; export PATH; run 2 'git status') || exit 1
 grep -q 'could not check' "$tmp/err" || fail "a failing awk is not reported: $(cat "$tmp/err")"
+# The reason stays one line when awk exits before reading it all: the text overfills the pipe, and a
+# write to a closed pipe is an error, not a signal, as under some CI runners.
+long=$(awk 'BEGIN { for (i = 0; i < 7000; i++) printf "aaaaaaaaaa" }')
+(PATH="$tmp/noawk:$PATH"; export PATH; trap '' PIPE; run 2 "git status # $long") || exit 1
+grep -q 'could not check' "$tmp/err" || fail "a failing awk is not reported on a long text: $(cat "$tmp/err")"
+# And when there is no awk at all, which the shell reports by itself. A sh without SECONDS needs date.
+mkdir "$tmp/nopath" && shell=$(command -v sh) &&
+  printf '#!%s\nexec %s "$@"\n' "$shell" "$(command -v date)" > "$tmp/nopath/date" &&
+  chmod +x "$tmp/nopath/date" || fail "setting up nopath failed"
+n=$((n + 1))
+printf '{"cwd":"%s","tool_name":"Bash","tool_input":{"command":"git status"}}' "$onfeat" |
+  PATH=$tmp/nopath "$shell" "$hook" 2>"$tmp/err"
+expect 2 $? 'git status, without awk'
+grep -q 'could not check' "$tmp/err" || fail "a missing awk is not reported: $(cat "$tmp/err")"
 refused 'export GI${x}T_DIR=/tmp/x; git push origin my-branch'
 refused 'export GI${x:-}T_DIR=/tmp/x; git push origin my-branch'
 refused 'export GI${x//a/b}T_DIR=/tmp/x; git push origin my-branch'
