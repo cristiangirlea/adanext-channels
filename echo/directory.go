@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -92,9 +93,9 @@ func (d *directory) read(offset int64) ([]sdk.Inbound, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read message: %w", err)
 		}
-		var msg sdk.Inbound
-		if err = json.Unmarshal(line, &msg); err != nil {
-			return nil, fmt.Errorf("decode message: %w", err)
+		msg, err := decodeRecord(line)
+		if err != nil {
+			return nil, err
 		}
 		// The OS cursor includes buffered read-ahead and counts CRLF exactly as stored.
 		next, err := f.Seek(0, io.SeekCurrent)
@@ -110,6 +111,74 @@ func (d *directory) read(offset int64) ([]sdk.Inbound, error) {
 		batch = append(batch, msg)
 	}
 	return batch, nil
+}
+
+// decodeRecord reads one messages.jsonl record. A record with an "action" object is a
+// button press; its object must hold exactly a non-empty delivery_id and button_id, so a
+// misspelt or missing field stops the channel instead of reaching the core as a bare message.
+func decodeRecord(line []byte) (sdk.Inbound, error) {
+	var record struct {
+		sdk.Inbound
+		Action actionField `json:"action"`
+	}
+	if err := json.Unmarshal(line, &record); err != nil {
+		return sdk.Inbound{}, fmt.Errorf("decode message: %w", err)
+	}
+	msg := record.Inbound
+	msg.Action = record.Action.value
+	if (msg.Text == "") == (msg.Action == nil) {
+		return sdk.Inbound{}, errors.New("message needs either text or a button press")
+	}
+	return msg, nil
+}
+
+// Keep the normal decoding rules for other message fields. Count even a null
+// action so a later key cannot silently replace or erase a button press.
+type actionField struct {
+	seen  bool
+	value *p.Action
+}
+
+func (f *actionField) UnmarshalJSON(data []byte) error {
+	if f.seen {
+		return errors.New("duplicate action")
+	}
+	f.seen = true
+	if bytes.Equal(data, []byte("null")) {
+		return nil
+	}
+	// Struct decoding folds case and maps discard duplicate keys.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if token, err := dec.Token(); err != nil || token != json.Delim('{') {
+		return errors.New("action must be an object")
+	}
+	var action p.Action
+	for dec.More() {
+		key, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		var id *string
+		switch key {
+		case "delivery_id":
+			id = &action.DeliveryID
+		case "button_id":
+			id = &action.ButtonID
+		default:
+			return errors.New("unknown action field")
+		}
+		if *id != "" {
+			return errors.New("duplicate action field")
+		}
+		if err := dec.Decode(id); err != nil || *id == "" {
+			return errors.New("action IDs must be non-empty strings")
+		}
+	}
+	if action.DeliveryID == "" || action.ButtonID == "" {
+		return errors.New("button press needs action.delivery_id and action.button_id")
+	}
+	f.value = &action
+	return nil
 }
 
 func (d *directory) Commit(ctx context.Context, id string) error {

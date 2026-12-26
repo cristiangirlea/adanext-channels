@@ -102,6 +102,31 @@ func TestEchoReplay(t *testing.T) {
 	}
 }
 
+func TestEchoButtonPress(t *testing.T) {
+	dir := t.TempDir()
+	prompt := "prompt"
+	record := sdk.Inbound{ID: "press", Time: "2026-01-01T00:00:00Z", Chat: p.Chat{ID: "room"}, Sender: p.Sender{ID: "reader"},
+		ReplyTo: &prompt, Action: &p.Action{DeliveryID: "delivery", ButtonID: "approve"}}
+	line, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line = append(line, '\n')
+	if err = os.WriteFile(filepath.Join(dir, "messages.jsonl"), line, 0600); err != nil {
+		t.Fatal(err)
+	}
+	core := start(t, dir)
+	msg := core.NextInbound()
+	if msg.ID != "press" || msg.Action == nil || *msg.Action != *record.Action || msg.Text != "" {
+		t.Fatal(msg)
+	}
+	if msg.ReplyTo == nil || *msg.ReplyTo != prompt || msg.Chat.ID != "room" || msg.Sender.ID != "reader" {
+		t.Fatal(msg)
+	}
+	core.Ack("press")
+	waitForPosition(t, dir, int64(len(line)))
+}
+
 func waitForPosition(t *testing.T, dir string, want int64) {
 	t.Helper()
 	d := directory{dir: dir}
