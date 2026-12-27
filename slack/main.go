@@ -38,6 +38,8 @@ type service struct {
 	events                      chan incoming
 	cancel                      context.CancelFunc
 	done                        chan struct{}
+	multipartMu                 sync.Mutex
+	multipart                   map[[32]byte]partProgress
 	// Socket reads, history recovery and outbound deliveries share thread references.
 	threadMu    sync.Mutex
 	threads     map[string]string
