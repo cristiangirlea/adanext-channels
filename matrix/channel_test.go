@@ -306,12 +306,12 @@ func TestDelivery(t *testing.T) {
 			t.Error("wrong send endpoint")
 		}
 		var part part
-		if json.NewDecoder(r.Body).Decode(&part) != nil || part.Msgtype != "m.text" || part.Relates.Reply.ID != "$parent" || strings.TrimSpace(part.Body) == "" || len(part.Body) > 30000 {
+		if json.NewDecoder(r.Body).Decode(&part) != nil || part.Msgtype != "m.text" || part.Relates.Reply.ID != "$parent" || part.Body == "" || len(part.Body) > 30000 {
 			t.Error("invalid delivery part")
 		}
 		paths = append(paths, path)
 		bodies = append(bodies, part.Body)
-		fmt.Fprintf(w, `{"event_id":%q}`, "$"+strconv.Itoa((len(paths)-1)%2))
+		fmt.Fprintf(w, `{"event_id":%q}`, "$"+strconv.Itoa((len(paths)-1)%3))
 		return true
 	})
 	s := f.startDelivery()
@@ -319,11 +319,13 @@ func TestDelivery(t *testing.T) {
 	d := p.Deliver{ID: "delivery", ChatID: room, ReplyTo: &reply, Text: strings.Repeat(" ", 30000) + strings.Repeat("x", 29999) + "世", Buttons: []p.Button{{ID: "a", Label: "Approve"}, {ID: "d", Label: "Deny"}}}
 	for range 2 {
 		id, err := s.Deliver(t.Context(), d)
-		if err != nil || id != "$1" {
+		if err != nil || id != "$2" {
 			t.Fatalf("last event ID %q, %v", id, err)
 		}
 	}
-	if len(paths) != 4 || !slices.Equal(paths[:2], paths[2:]) || paths[0] == paths[1] || !strings.Contains(paths[0], "delivery") || !strings.HasSuffix(strings.Join(bodies[:2], ""), "Reply 1 to Approve, 2 to Deny") {
+	if len(paths) != 6 || !slices.Equal(paths[:3], paths[3:]) || !strings.Contains(paths[0], "delivery") ||
+		paths[0] == paths[1] || paths[1] == paths[2] || paths[0] == paths[2] ||
+		strings.Join(bodies[:3], "") != d.Text+"\n\nReply 1 to Approve, 2 to Deny" {
 		t.Fatal("bad choices or unstable transaction IDs")
 	}
 }

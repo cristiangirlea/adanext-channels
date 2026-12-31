@@ -40,6 +40,9 @@ func (msg outgoing) encode() ([]byte, error) {
 // Start at the text limit, then split only parts whose JSON escapes or reply
 // reference put them over the wire limit. Each transaction sends the bytes measured here.
 func (msg outgoing) parts(text string) ([][]byte, error) {
+	if strings.TrimSpace(text) == "" {
+		return nil, &sdk.DeliveryError{Code: p.CodeBadRequest, Message: "nothing to send"}
+	}
 	var parts [][]byte
 	var add func(string) error
 	add = func(part string) error {
@@ -64,14 +67,9 @@ func (msg outgoing) parts(text string) ([][]byte, error) {
 		return nil
 	}
 	for _, part := range sdk.Split(text, 30000) {
-		if strings.TrimSpace(part) != "" {
-			if err := add(part); err != nil {
-				return nil, err
-			}
+		if err := add(part); err != nil {
+			return nil, err
 		}
-	}
-	if len(parts) == 0 {
-		return nil, &sdk.DeliveryError{Code: p.CodeBadRequest, Message: "nothing to send"}
 	}
 	return parts, nil
 }
