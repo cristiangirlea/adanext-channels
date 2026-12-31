@@ -65,4 +65,23 @@ reference is unavailable, it uses the referenced message's own timestamp.
 The last part can carry up to 25 buttons in groups of five. Its section shows
 the original text as plain text, and its fallback stays escaped. Each button value
 holds the delivery ID and button ID separated by U+001F, within 2,000 bytes.
-Retrying a partially sent delivery can repeat parts that Slack already posted.
+
+Within one running Slack channel, retrying the same multipart delivery resumes
+at the first part without a successful response and valid message timestamp.
+The retry uses the original thread. A changed payload (even a single-part one)
+with the same active or incomplete ID is rejected before posting, without
+caching that refusal as a terminal SDK result for the original ID. Ordinary
+bad-request results retain their existing SDK behavior. Completion or a failure
+before any acknowledgement clears the record.
+
+The channel keeps at most 1,024 active or incomplete deliveries in memory,
+using hashes and routing/progress metadata rather than raw message text.
+When full, new deliveries receive a rate-limit error before posting; old
+incomplete deliveries can still retry and release capacity. The channel never
+evicts acknowledged progress to admit a new ID. An active ID rejects overlapping
+service invocations without waiting for Slack. The SDK's existing in-flight
+same-ID coalescing and completed-result cache are unchanged; invalid frames
+rejected before dispatch are outside this delivery-level guarantee.
+
+Progress is process-local. A lost response can cause a part to appear twice
+if Slack accepted it before the connection failed; restart loses progress.

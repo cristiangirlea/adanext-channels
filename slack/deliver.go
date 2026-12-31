@@ -3,6 +3,8 @@ package main
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -74,7 +76,75 @@ type outgoing struct {
 	Blocks      []block `json:"blocks,omitempty"`
 }
 
+// Bound active senders and incomplete deliveries together. Refuse admission
+// before posting when full; an acknowledged prefix is never evicted.
+const maxMultipart = 1024
+
+type partProgress struct {
+	payload [32]byte
+	thread  string
+	next    int
+	active  bool
+}
+
+// Reserve every delivery ID, including a changed single-part delivery, without
+// holding the mutex across Slack requests. Only hashes and routing/progress
+// metadata survive an invocation.
+func (s *service) beginDelivery(key [32]byte, d p.Deliver) (partProgress, error) {
+	data, err := json.Marshal(d)
+	if err != nil {
+		return partProgress{}, failure(p.CodeInternal, "cannot encode Slack delivery")
+	}
+	payload := sha256.Sum256(data)
+	s.multipartMu.Lock()
+	defer s.multipartMu.Unlock()
+	if s.multipart == nil {
+		s.multipart = make(map[[32]byte]partProgress)
+	}
+	progress, found := s.multipart[key]
+	if found {
+		if progress.payload != payload {
+			// A terminal SDK rejection would be cached by ID and poison the
+			// original incomplete delivery. Keep its progress and allow retry.
+			return partProgress{}, sdk.UncachedDeliveryFailure(
+				failure(p.CodeBadRequest, "Slack delivery changed during retry"))
+		}
+		if progress.active {
+			return partProgress{}, failure(p.CodeRateLimited, "Slack delivery already in progress")
+		}
+	} else {
+		if len(s.multipart) >= maxMultipart {
+			return partProgress{}, failure(p.CodeRateLimited, "too many active or incomplete Slack deliveries")
+		}
+		progress = partProgress{payload: payload}
+	}
+	progress.active = true
+	s.multipart[key] = progress
+	return progress, nil
+}
+
+func (s *service) finishDelivery(key [32]byte, progress partProgress, complete bool) {
+	s.multipartMu.Lock()
+	defer s.multipartMu.Unlock()
+	if progress.next == 0 || complete {
+		delete(s.multipart, key)
+		return
+	}
+	progress.active = false
+	s.multipart[key] = progress
+}
+
 func (s *service) Deliver(ctx context.Context, d p.Deliver) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	key := sha256.Sum256([]byte(d.ID))
+	progress, err := s.beginDelivery(key, d)
+	if err != nil {
+		return "", err
+	}
+	complete := false
+	defer func() { s.finishDelivery(key, progress, complete) }()
 	if !chatID.MatchString(d.ChatID) {
 		return "", failure(p.CodeBadRequest, "invalid Slack destination")
 	}
@@ -110,8 +180,17 @@ func (s *service) Deliver(ctx context.Context, d p.Deliver) (string, error) {
 	if len(parts) == 0 {
 		return "", failure(p.CodeBadRequest, "nothing to send")
 	}
+	if progress.next > 0 {
+		req.Thread = progress.thread
+	} else {
+		progress.thread = strings.Clone(req.Thread)
+	}
 	var last string
-	for i, part := range parts {
+	for i := progress.next; i < len(parts); i++ {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		part := parts[i]
 		req.Text = part
 		if i == len(parts)-1 && len(rows) > 0 {
 			req.Blocks = append([]block{{Type: "section", Text: &textObject{"plain_text", unescape.Replace(part)}}}, rows...)
@@ -124,6 +203,8 @@ func (s *service) Deliver(ctx context.Context, d p.Deliver) (string, error) {
 			return "", failure(p.CodeInternal, "Slack returned an invalid message timestamp")
 		}
 		last = d.ChatID + ":" + r.TS
+		progress.next = i + 1
 	}
+	complete = true
 	return last, nil
 }

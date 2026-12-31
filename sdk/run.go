@@ -176,8 +176,9 @@ func handshake(ctx context.Context, info Info, lines <-chan hostLine, out *outpu
 }
 
 type result struct {
-	id    string
-	frame any
+	id      string
+	frame   any
+	noCache bool
 }
 
 type inboundPosition struct {
@@ -395,7 +396,7 @@ func (s *session) loop(lines <-chan hostLine) error {
 			case *p.Delivered:
 				s.remember(res.id, f)
 			case *p.DeliveryFailed:
-				if f.Error.Code == p.CodeBadRequest {
+				if f.Error.Code == p.CodeBadRequest && !res.noCache {
 					s.remember(res.id, f)
 				}
 			}
@@ -519,8 +520,9 @@ func (s *session) delivery(d *p.Deliver) error {
 	s.workers.Go(func() {
 		msgID, err := s.svc.Deliver(s.ctx, *d)
 		frame := s.outcome(id, msgID, err)
+		var uncached *uncachedDeliveryFailure
 		select {
-		case s.results <- result{id, frame}:
+		case s.results <- result{id: id, frame: frame, noCache: errors.As(err, &uncached)}:
 		case <-s.ctx.Done():
 		}
 	})

@@ -35,6 +35,21 @@ type DeliveryError struct {
 
 func (e *DeliveryError) Error() string { return e.Message }
 
+// UncachedDeliveryFailure preserves a service's DeliveryError on the wire,
+// but opts out of the SDK's terminal bad-request cache. Use this only for a
+// refusal tied to a temporary service state, where the same delivery ID can
+// still be valid on a later attempt. Ordinary DeliveryErrors remain unchanged.
+func UncachedDeliveryFailure(err *DeliveryError) error {
+	if err == nil {
+		return nil
+	}
+	return &uncachedDeliveryFailure{err}
+}
+
+type uncachedDeliveryFailure struct{ *DeliveryError }
+
+func (e *uncachedDeliveryFailure) Unwrap() error { return e.DeliveryError }
+
 type statusKey struct{}
 type reportStatus func(context.Context, string, string) error
 

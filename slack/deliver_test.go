@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -105,6 +106,151 @@ func TestDelivery(t *testing.T) {
 	}
 	if calls.Load() != 2 {
 		t.Fatal("partial invalid delivery")
+	}
+}
+
+func TestMultipartRetry(t *testing.T) {
+	reply := "D123:1700000000.000002"
+	d := p.Deliver{ID: "retry", ChatID: "D123", ReplyTo: &reply,
+		Text:    strings.Repeat("x", 3000) + strings.Repeat("y", 2999) + "&end",
+		Buttons: []p.Button{{ID: "go", Label: "Go"}}}
+	parts := messageParts(d.Text)
+	want := []int{0, 0, 1, 1, 1, 2, 2}
+	var calls atomic.Int32
+	f := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		var msg outgoing
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Error(err)
+		}
+		n := int(calls.Add(1))
+		if n > len(want) || msg.Text != parts[want[n-1]] || msg.Thread != "1700000000.000002" ||
+			msg.Channel != d.ChatID || (len(msg.Blocks) > 0) != (want[n-1] == 2) {
+			t.Errorf("unexpected part or routing at post %d", n)
+		}
+		switch n {
+		case 1, 3:
+			w.Header().Set("Retry-After", "9")
+			w.WriteHeader(429)
+		case 4:
+			fmt.Fprint(w, `{"ok":true,"ts":"invalid"}`)
+		case 6:
+			w.WriteHeader(503)
+		default:
+			fmt.Fprintf(w, `{"ok":true,"ts":"1700000001.%06d"}`, n)
+		}
+	})
+	s := f.service()
+	defer s.stop()
+	for _, code := range []string{p.CodeRateLimited, p.CodeRateLimited, p.CodeInternal, p.CodeInternal} {
+		id, err := s.Deliver(t.Context(), d)
+		var de *sdk.DeliveryError
+		if id != "" || !errors.As(err, &de) || de.Code != code || code == p.CodeRateLimited && de.RetryAfter != 9*time.Second {
+			t.Fatalf("want %s, got %q, %v", code, id, err)
+		}
+	}
+	if id, err := s.Deliver(t.Context(), d); err != nil || id != "D123:1700000001.000007" {
+		t.Fatal(id, err)
+	}
+}
+
+func TestMultipartIsolation(t *testing.T) {
+	d := p.Deliver{ID: "original", ChatID: "D123", Text: strings.Repeat("a", 3000) + "tail",
+		Buttons: []p.Button{{ID: "go", Label: "Go"}}}
+	started, release := make(chan struct{}), make(chan struct{})
+	var calls atomic.Int32
+	f := setup(t, func(w http.ResponseWriter, r *http.Request) {
+		var msg outgoing
+		if err := json.NewDecoder(r.Body).Decode(&msg); err != nil {
+			t.Error(err)
+		}
+		n := calls.Add(1)
+		if (msg.Text == "tail") != (n == 2 || n == 4 || n == 5 || n == 7) {
+			t.Errorf("wrong part at post %d", n)
+		}
+		if n == 2 {
+			close(started)
+			<-release
+			w.WriteHeader(503)
+			return
+		}
+		fmt.Fprintf(w, `{"ok":true,"ts":"1700000001.%06d"}`, n)
+	})
+	s := f.service()
+	defer s.stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := s.Deliver(ctx, d)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		close(release)
+		t.Fatal(ctx.Err())
+	}
+	_, duplicate := s.Deliver(ctx, d)
+	other := d
+	other.ID = "independent"
+	id, err := s.Deliver(ctx, other)
+	close(release)
+	if first := <-done; first == nil || duplicate == nil || err != nil || id != "D123:1700000001.000004" {
+		t.Fatalf("concurrent delivery results: %v, %v, %q, %v", first, duplicate, id, err)
+	}
+
+	reply := "D123:1700000000.000002"
+	for _, change := range []func(*p.Deliver){
+		func(d *p.Deliver) { d.Text += "!" },
+		func(d *p.Deliver) { d.ChatID = "D456" },
+		func(d *p.Deliver) { d.ReplyTo = &reply },
+		func(d *p.Deliver) { d.Buttons[0].Label = "Stop" },
+		func(d *p.Deliver) { d.Buttons[0].ID = "stop" },
+	} {
+		changed := d
+		changed.Buttons = append([]p.Button(nil), d.Buttons...)
+		change(&changed)
+		_, err := s.Deliver(ctx, changed)
+		var de *sdk.DeliveryError
+		if !errors.As(err, &de) || de.Code != p.CodeBadRequest || calls.Load() != 4 {
+			t.Fatal("changed delivery was not rejected before posting", err)
+		}
+	}
+	// Resume the original, then check that completion releases its ID.
+	for _, want := range []string{"D123:1700000001.000005", "D123:1700000001.000007"} {
+		if id, err := s.Deliver(ctx, d); err != nil || id != want {
+			t.Fatal(id, err)
+		}
+	}
+}
+
+func TestMultipartCapacity(t *testing.T) {
+	s := &service{multipart: make(map[[32]byte]partProgress)}
+	key := func(i int) [32]byte { return sha256.Sum256([]byte(strconv.Itoa(i))) }
+	for i := range maxMultipart {
+		s.multipart[key(i)] = partProgress{active: true}
+	}
+	d := p.Deliver{ID: strconv.Itoa(maxMultipart), ChatID: "D123", Text: strings.Repeat("a", 3001)}
+	if _, err := s.beginDelivery(key(maxMultipart), d); err == nil {
+		t.Fatal("evicted an active delivery")
+	}
+	s.multipart[key(1)] = partProgress{next: 1}
+	s.multipart[key(2)] = partProgress{next: 1}
+	if _, err := s.beginDelivery(key(maxMultipart), d); err == nil {
+		t.Fatal("evicted an incomplete delivery")
+	}
+	if len(s.multipart) != maxMultipart || s.multipart[key(1)].next != 1 || s.multipart[key(2)].next != 1 {
+		t.Fatal("capacity admission discarded confirmed progress")
+	}
+	// A completed entry frees its slot; an unacknowledged failure does too.
+	s.finishDelivery(key(0), partProgress{next: 1}, true)
+	progress, err := s.beginDelivery(key(maxMultipart), d)
+	if err != nil || len(s.multipart) != maxMultipart {
+		t.Fatal("available slot was not admitted", err)
+	}
+	s.finishDelivery(key(maxMultipart), progress, false)
+	if len(s.multipart) != maxMultipart-1 {
+		t.Fatal("no-progress failure retained a slot")
 	}
 }
 
