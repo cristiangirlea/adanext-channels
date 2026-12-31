@@ -142,5 +142,12 @@ address as a WebSocket target reports with `Touched()` whether anything dialled 
 Run `go test ./echo` for the complete helper-process example. Build the reference with
 `go build -o echo/ada-channel-echo ./echo` (add `.exe` on Windows). Pass `-dir DIR` to use
 an existing service directory. Append one inbound JSON object plus a newline per record to
-`messages.jsonl`. The channel atomically replaces `position` with the committed byte offset
+`messages.jsonl`. Each record needs either non-empty `text` or an `action`, never both.
+To press a button, find the prompt in `deliveries.jsonl`. Copy its `id` to `delivery_id`
+and the chosen button ID to `button_id`. Use the same chat and sender and a fresh
+record ID. For example, append the following line for delivery `d1` and button `approve`.
+`{"id":"p1","time":"2026-01-01T00:00:00Z","sender":{"id":"u"},"chat":{"id":"c"},"reply_to":"m1","action":{"delivery_id":"d1","button_id":"approve"}}`.
+Use `action` only once. Its two keys must each appear once, in lowercase.
+A malformed `action`, like a record that is not valid JSON, stops the channel with an error
+and does not move the position. The channel atomically replaces `position` with the committed byte offset
 and appends outbound deliveries to `deliveries.jsonl`. It runs offline without a token.
