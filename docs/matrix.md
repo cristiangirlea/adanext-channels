@@ -52,6 +52,8 @@ Ada deliveries to that room fail with `bad_request` and the message
 
 Deliveries use plain text in parts of up to 30,000 bytes. JSON escaping and
 reply metadata can require smaller parts to stay within 60,000 encoded bytes.
+Blank messages are rejected. In a nonblank message, all whitespace is preserved,
+even when it fills a whole part.
 Retrying a delivery reuses the Matrix transaction ID for each part. A delivery
 with buttons ends with numbered choices, for example `Reply 1 to Approve, 2 to Deny`.
 Send the number by itself in the same room to select the choice. Only the
